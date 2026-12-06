@@ -1,6 +1,6 @@
 # Shared settings for every Spring Boot container
 x-spring-common: &spring-common
-  restart: on-failure
+  restart: "no"
   environment: &spring-env
     # Keep each JVM small so 6 services + Kafka + MySQL fit in Docker Desktop's memory
     JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=60 -XX:+UseSerialGC"
@@ -57,7 +57,7 @@ services:
   discovery-server:
     build: ./discovery-server
     container_name: meeting-intelligence-eureka
-    restart: on-failure
+    restart: "no"
     environment:
       JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=60 -XX:+UseSerialGC"
     ports:
@@ -78,6 +78,7 @@ services:
     environment:
       <<: *spring-env
       JWT_SECRET: ${JWT_SECRET}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://localhost:3000}
     depends_on:
       discovery-server:
         condition: service_healthy
