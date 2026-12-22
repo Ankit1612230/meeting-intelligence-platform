@@ -53,6 +53,23 @@ services:
       retries: 10
       start_period: 20s
 
+  vector-db:
+    image: pgvector/pgvector:pg16
+    container_name: meeting-intelligence-vectordb
+    environment:
+      POSTGRES_DB: vectordb
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${VECTOR_DB_PASSWORD:-postgres}
+    ports:
+      - "5433:5432"        # host access for IDE runs; remove to lock down
+    volumes:
+      - vectordata:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U postgres -d vectordb" ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
   # ---------------- Spring Cloud ----------------
   discovery-server:
     build: ./discovery-server
@@ -161,3 +178,4 @@ services:
 
 volumes:
   mysqldata:
+  vectordata:
