@@ -42,4 +42,12 @@ public class GatewayConfig implements WebMvcConfigurer {
                 .filter(lb("MEETING-SERVICE"))
                 .build();
     }
+    @Bean
+    RouterFunction<ServerResponse> ragRoute() {
+        return route("rag-service")
+                .route(path("/rag-service/**"), http())
+                .before(stripPrefix(1))
+                .filter(lb("RAG-SERVICE"))
+                .build();
+    }
 }

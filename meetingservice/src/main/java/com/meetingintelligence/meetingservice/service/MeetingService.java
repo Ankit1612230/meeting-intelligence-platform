@@ -62,6 +62,7 @@ public class MeetingService {
     @Transactional
     public void delete(Long id, String ownerEmail) {
         meetings.delete(find(id, ownerEmail));
+        kafka.send("meeting.deleted", String.valueOf(id), id);
     }
     @Transactional(readOnly = true)
     public void requestAnalysis(Long id, String ownerEmail) {

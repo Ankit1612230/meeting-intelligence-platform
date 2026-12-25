@@ -147,6 +147,24 @@ services:
       discovery-server:
         condition: service_healthy
 
+  rag-service:
+    <<: *spring-common
+    build: ./rag-service
+    container_name: meeting-intelligence-rag
+    environment:
+      <<: *spring-env
+      SPRING_DATASOURCE_URL: jdbc:postgresql://vector-db:5432/vectordb
+      SPRING_DATASOURCE_PASSWORD: ${VECTOR_DB_PASSWORD:-postgres}
+      SPRING_KAFKA_BOOTSTRAPSERVERS: kafka:29092
+      GROQ_API_KEY: ${GROQ_API_KEY}
+    depends_on:
+      kafka:
+        condition: service_healthy
+      vector-db:
+        condition: service_healthy
+      discovery-server:
+        condition: service_healthy
+
   # ---------------- Frontend ----------------
   frontend:
     build:

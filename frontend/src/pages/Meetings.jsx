@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import api, { getRole } from "../api.js";
 
+
 export default function Meetings() {
     const [meetings, setMeetings] = useState([]);
     const [error, setError] = useState("");

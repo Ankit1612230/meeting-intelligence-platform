@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import api from "../api.js";
+import AskBox from "../AskBox.jsx";
 
 export default function MeetingDetail() {
     const { id } = useParams();
@@ -60,6 +61,15 @@ export default function MeetingDetail() {
             }
         }, 2000);
     }
+    async function remove() {
+        if (!window.confirm("Delete this meeting?")) return;
+        try {
+            await api.delete(base);
+            navigate("/meetings");
+        } catch (err) {
+            fail(err, "Could not delete meeting");
+        }
+    }
 
     async function complete(itemId) {
         try {
@@ -90,7 +100,7 @@ export default function MeetingDetail() {
             <div>
                 Participants: {meeting.participants.map((p) => `${p.name} (${p.email})`).join(", ") || "none"}
             </div>
-
+            <AskBox key={id} meetingId={id} />
             <h3>Transcript</h3>
             <p style={{ whiteSpace: "pre-wrap" }}>{meeting.transcript || "No transcript"}</p>
 
@@ -99,6 +109,9 @@ export default function MeetingDetail() {
             </button>
             {notice && <div className="success">{notice}</div>}
             {error && <div className="error">{error}</div>}
+            <button onClick={remove} style={{ width: "auto", padding: "10px 20px", background: "#dc2626" }}>
+                Delete meeting
+            </button>
 
             {meeting.summary && (
                 <>

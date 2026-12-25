@@ -1,8 +1,8 @@
 # Meeting Intelligence Platform
 
-An event-driven microservices application that turns raw meeting transcripts into structured outcomes. Paste a transcript, and an LLM extracts a **summary**, the **decisions** made and **action items** with owners and due dates. Results are stored per meeting, and email notifications and next-day reminders are sent automatically.
+An event-driven microservices application that turns raw meeting transcripts into structured outcomes. Paste a transcript, and an LLM extracts a **summary**, the **decisions** made and **action items** with owners and due dates. Results are stored per meeting, and email notifications and next-day reminders are sent automatically. You can also **ask questions about a meeting** in plain language (RAG).
 
-Built with **Java 21, Spring Boot 4, Spring Cloud, Spring AI (Groq), Kafka, MySQL and React**, and fully containerized with **Docker Compose**.
+Built with **Java 21, Spring Boot 4, Spring Cloud, Spring AI (Groq), Kafka, MySQL, pgvector and React**, and fully containerized with **Docker Compose**.
 
 ---
 
@@ -11,6 +11,7 @@ Built with **Java 21, Spring Boot 4, Spring Cloud, Spring AI (Groq), Kafka, MySQ
 - [Features](#features)
 - [Architecture](#architecture)
 - [How a meeting gets analyzed](#how-a-meeting-gets-analyzed)
+- [Ask this meeting (RAG)](#ask-this-meeting-rag)
 - [Services](#services)
 - [Tech stack](#tech-stack)
 - [Kafka topics](#kafka-topics)
@@ -28,6 +29,7 @@ Built with **Java 21, Spring Boot 4, Spring Cloud, Spring AI (Groq), Kafka, MySQ
 
 ## Features
 
+- **Ask this meeting (RAG):** ask a question on a meeting page and get an answer based only on that meeting's transcript.
 - **AI meeting analysis:** summary, decisions and action items extracted from a transcript using an LLM (Groq, via Spring AI).
 - **Owner assignment:** action items are assigned to meeting participants by email. Owners and dates returned by the model are validated, so the model's output is never trusted blindly.
 - **Relative date resolution:** phrases like "by next Friday" are resolved against the meeting date.
@@ -57,6 +59,7 @@ flowchart LR
         Meet["meeting-service :8082"]
         Analysis["analysis-service :8083"]
         Notify["notification-service :8084"]
+        Rag["rag-service :8085"]
     end
 
     Eureka["discovery-server<br/>Eureka :8761"]
@@ -64,6 +67,7 @@ flowchart LR
     Kafka{{"Kafka"}}
     Groq["Groq LLM API"]
     SMTP["Gmail SMTP"]
+    Vector[("pgvector<br/>vectordb")]
 
     Browser -->|loads app| Nginx
     Browser -->|REST + Bearer token| GW
@@ -83,11 +87,17 @@ flowchart LR
     Meet -->|reminder.due| Kafka
     Kafka -->|reminder.due| Notify
     Notify --> SMTP
+    GW -->|/rag-service/**| Rag
+    Kafka -->|analysis.requested, meeting.deleted| Rag
+    Meet -->|meeting.deleted| Kafka
+    Rag --> Vector
+    Rag --> Groq
 
     Auth -.->|register| Eureka
     Meet -.->|register| Eureka
     Analysis -.->|register| Eureka
     Notify -.->|register| Eureka
+    Rag -.->|register| Eureka
 ```
 
 **Key ideas**
@@ -95,7 +105,7 @@ flowchart LR
 - The browser only talks to **two** things: the nginx container (static files) and the **API gateway** (all API calls).
 - The business services are **not exposed** outside the Docker network. They are reachable only through the gateway.
 - Services find each other through **Eureka** service discovery, and the gateway load-balances by service name.
-- **analysis-service** and **notification-service** have no REST endpoints of their own. They are driven entirely by Kafka events.
+- **analysis-service** and **notification-service** have no REST endpoints of their own. They are driven entirely by Kafka events. **rag-service** uses both Kafka (to save transcripts) and REST (to answer questions).
 
 ---
 
@@ -140,6 +150,28 @@ sequenceDiagram
 
 ---
 
+## Ask this meeting (RAG)
+
+RAG means: first **find** the useful text, then let the LLM **answer** from it.
+
+**Saving** (when you click Analyze):
+
+1. rag-service receives the transcript from `analysis.requested`.
+2. It splits the text into small chunks.
+3. A local model (`all-MiniLM-L6-v2`) turns each chunk into an embedding (numbers that show meaning).
+4. Chunks are saved in pgvector with `meetingId` and `ownerEmail`.
+
+**Asking:**
+
+1. You type a question on the meeting page.
+2. The gateway checks your token and adds your email.
+3. The closest chunks of **that meeting and that user** are found.
+4. Groq answers using only those chunks.
+
+When a meeting is deleted, `meeting.deleted` removes its chunks. Re-analyzing replaces old chunks, so there are no duplicates.
+
+---
+
 ## Services
 
 | Service | Port | Responsibility | Storage / integrations |
@@ -150,8 +182,10 @@ sequenceDiagram
 | **meeting-service** | 8082 | Meetings, participants, action items, reminders scheduler | MySQL `meetingdb`, Kafka |
 | **analysis-service** | 8083 | LLM analysis of transcripts | Kafka, Groq API |
 | **notification-service** | 8084 | Emails for completed analyses and reminders | Kafka, Gmail SMTP |
+| **rag-service** | 8085 | Saves transcript chunks, answers questions | pgvector, Kafka, Groq API |
 | **discovery-server** | 8761 | Eureka service registry and dashboard | None |
 | **mysql** | 3307 (host) | Relational storage | Named volume `mysqldata` |
+| **vector-db** | 5433 (host) | pgvector (PostgreSQL) for embeddings | Named volume `vectordata` |
 | **kafka** | 9092 (host) | Event backbone (KRaft mode, no ZooKeeper) | None |
 
 ---
@@ -166,6 +200,7 @@ sequenceDiagram
 | Service discovery | Netflix Eureka |
 | Messaging | Apache Kafka 3.8 (KRaft), Spring Kafka |
 | AI | Spring AI (OpenAI-compatible client) pointed at Groq |
+| RAG | Spring AI, local ONNX embeddings (`all-MiniLM-L6-v2`), pgvector |
 | Persistence | Spring Data JPA, Hibernate, MySQL 8.4 |
 | Security | Spring Security, JJWT (HS256 tokens), BCrypt password hashing |
 | Email | Spring Mail, Thymeleaf HTML templates |
@@ -178,7 +213,8 @@ sequenceDiagram
 
 | Topic | Producer | Consumer(s) | Payload |
 |---|---|---|---|
-| `analysis.requested` | meeting-service | analysis-service | Meeting id, title, date, transcript, participants |
+| `analysis.requested` | meeting-service | analysis-service, rag-service | Meeting id, owner email, title, date, transcript, participants |
+| `meeting.deleted` | meeting-service | rag-service | Meeting id |
 | `analysis.completed` | analysis-service | meeting-service, notification-service | Success flag, summary, decisions, action items, error |
 | `reminder.due` | meeting-service | notification-service | Action item id, owner email, meeting title, task, due date |
 
@@ -214,6 +250,12 @@ All requests go through the gateway at `http://localhost:8080`. The first path s
 | PUT | `/api/admin/approve/{id}` | Admin | Approve a user |
 | DELETE | `/api/admin/reject/{id}` | Admin | Reject (delete) a pending user |
 
+### Ask: `/rag-service/api/...`
+
+| Method | Path | Description |
+|---|---|---|
+| POST | `/api/rag/ask` | Body `{"question": "...", "meetingId": "5"}`, returns `{"answer": "..."}` |
+
 ### Meetings: `/meeting-service/api/...`
 
 | Method | Path | Description |
@@ -241,6 +283,7 @@ meeting-intelligence-platform/
 ├── meetingservice/             # Meetings, action items, reminder scheduler
 ├── analysis-service/           # Spring AI + Kafka consumer/producer
 ├── notification-service/        # Kafka consumers + email templates
+├── rag-service/                # RAG: save chunks, answer questions
 └── frontend/                   # React app + nginx.conf
     └── src/pages/              # Login, Register, Meetings, NewMeeting,
                                 # MeetingDetail, Admin
@@ -255,7 +298,7 @@ Every Java service has the same layout and the same multi-stage `Dockerfile` (Ma
 ### Prerequisites
 
 - Docker Desktop (running)
-- About 6 GB of memory allocated to Docker (six JVMs, Kafka and MySQL)
+- About 6 GB or more of memory for Docker (seven JVMs, an embedding model, Kafka, MySQL and pgvector)
 - A [Groq API key](https://console.groq.com/)
 - A Gmail address with an [App Password](https://support.google.com/accounts/answer/185833) for sending email
 
@@ -268,11 +311,7 @@ cd meeting-intelligence-platform
 
 ### 2. Create your `.env`
 
-Copy the example and fill in real values:
-
-```bash
-cp .env.example .env
-```
+Create a file named `.env` in the project root with real values:
 
 ```env
 MYSQL_ROOT_PASSWORD=<choose-a-password>
@@ -282,11 +321,24 @@ ADMIN_EMAIL=<admin login email>
 ADMIN_PASSWORD=<admin login password>
 
 GROQ_API_KEY=<your groq key>
+VECTOR_DB_PASSWORD=<optional, default is postgres>
 
 MAIL_USERNAME=<gmail address>
 MAIL_PASSWORD=<gmail app password>
 
 VITE_API_URL=http://localhost:8080
+```
+
+### Download the embedding model (important)
+
+The model file is about 90 MB and is **not in the repository**. Download it before building (PowerShell, from the project root):
+
+```powershell
+mkdir -Force rag-service\src\main\resources\onnx\all-MiniLM-L6-v2
+cd rag-service\src\main\resources\onnx\all-MiniLM-L6-v2
+curl.exe -L -o tokenizer.json https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/tokenizer.json
+curl.exe -L -o model.onnx https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/onnx/model.onnx
+cd ..\..\..\..\..\..
 ```
 
 ### 3. Build and start
@@ -363,16 +415,17 @@ The reminder job runs on `reminder.cron` (default `0 0 9 * * *`, daily at 09:00 
 Start only the infrastructure in Docker:
 
 ```bash
-docker compose up -d mysql kafka
+docker compose up -d mysql kafka vector-db
 ```
 
-Then start the services from your IDE in this order: `discovery-server`, then `api-gateway`, `auth-service`, `meetingservice`, `analysis-service` and `notification-service`. Set these environment variables in each run configuration:
+Then start the services from your IDE in this order: `discovery-server`, then `api-gateway`, `auth-service`, `meetingservice`, `analysis-service`, `notification-service` and `rag-service`. Set these environment variables in each run configuration:
 
 | Service | Variables |
 |---|---|
 | api-gateway | `JWT_SECRET` |
 | auth-service | `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` |
 | analysis-service | `GROQ_API_KEY` |
+| rag-service | `GROQ_API_KEY` |
 | notification-service | `MAIL_USERNAME`, `MAIL_PASSWORD` |
 
 Run the frontend with:
@@ -395,7 +448,7 @@ docker compose restart <service>               # restart without rebuilding
 docker compose stop <service>                  # stop one service
 ```
 
-Service names: `mysql`, `kafka`, `discovery-server`, `api-gateway`, `auth-service`, `meeting-service`, `analysis-service`, `notification-service`, `frontend`.
+Service names: `mysql`, `kafka`, `discovery-server`, `api-gateway`, `auth-service`, `meeting-service`, `analysis-service`, `notification-service`, `rag-service`, `vector-db`, `frontend`.
 
 ---
 
@@ -412,6 +465,9 @@ Service names: `mysql`, `kafka`, `discovery-server`, `api-gateway`, `auth-servic
 | Frontend calls the wrong API URL | `VITE_API_URL` is fixed at build time. Change it in `.env` and rebuild: `docker compose up -d --build frontend`. |
 | Refreshing a page returns 404 | The nginx `try_files` rule in `frontend/nginx.conf` is missing. |
 | Container name conflict | An older container with the same name exists. Run `docker rm -f <name>`. |
+| rag-service shows `Exited (137)` | It was killed, usually due to low memory. Give Docker more memory. |
+| rag-service fails on `tokenizer.json` or `model.onnx` | Download the model files (see Getting started), then rebuild. |
+| Ask finds nothing | Click Re-analyze on that meeting so its transcript is saved. |
 | Docker engine not reachable | Docker Desktop isn't running. Start it and wait for "Engine running". |
 
 ---
